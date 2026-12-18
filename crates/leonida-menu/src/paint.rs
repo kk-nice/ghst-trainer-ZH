@@ -435,9 +435,9 @@ impl Canvas {
             }
             first = false;
             if shadow {
-                self.blit_glyph(g, pen, y + 1, T.shadow, clip);
+                self.blit_glyph(&g, pen, y + 1, T.shadow, clip);
             }
-            self.blit_glyph(g, pen, y, colour, clip);
+            self.blit_glyph(&g, pen, y, colour, clip);
             pen += g.advance;
         }
     }
@@ -687,7 +687,7 @@ fn draw_preview(
             fade(T.ecto, a),
         );
     }
-    let label = "PREVIEW";
+    let label = crate::i18n::tr("PREVIEW");
     let label_top = by + f(14.0);
     let lx = (bx + f(18.0)).round() as i32;
     c.text(&fonts.bold, lx, (label_top as i32) + cap_top(&fonts.bold), label, T.mist, true, None, 0);
@@ -729,7 +729,7 @@ fn draw_preview(
         None => {
             c.rrect_fill(wx, wy, ww, wh, f(8.0), fade(T.ink_deep, 0.6));
             c.rrect_outline(wx, wy, ww, wh, f(8.0), one, fade(T.edge, 0.9));
-            let title = "No picture";
+            let title = crate::i18n::tr("No picture");
             let path = trunc(&fonts.help, &crate::picture::shown_path(pv.kind, &pv.key), (ww - f(24.0)) as i32);
             let th = cap_top(&fonts.bold);
             let ph = cap_top(&fonts.help);
@@ -888,7 +888,11 @@ fn draw_chrome(
     }
 
     // Status chip.
-    let status = if view.ready { "Ready" } else { "Starting" };
+    let status = if view.ready {
+        crate::i18n::tr("Ready")
+    } else {
+        crate::i18n::tr("Starting")
+    };
     let col = if view.ready {
         T.ecto
     } else {
@@ -1003,17 +1007,19 @@ fn draw_chrome(
 }
 
 fn tab_icon(name: &str) -> &'static str {
+    // The local patch: with `lang = zh` the titles arrive in Chinese, so both spellings are known.
     match name {
-        "Player" => "player",
-        "Character" => "character",
-        "Weapons" => "weapons",
-        "Vehicles" => "vehicles",
-        "Motorbikes" => "motorbikes",
-        "Boats" => "boats",
-        "Aircraft" => "aircraft",
-        "Teleport" => "teleport",
-        "World" => "world",
-        "Settings" => "settings",
+        "Favourites" | "常用" => "fav",
+        "Player" | "玩家" => "player",
+        "Character" | "角色" => "character",
+        "Weapons" | "武器" => "weapons",
+        "Vehicles" | "Spawn vehicles" | "载具" | "生成载具" => "vehicles",
+        "Motorbikes" | "摩托车" => "motorbikes",
+        "Boats" | "船只" | "轮船" => "boats",
+        "Aircraft" | "飞机" => "aircraft",
+        "Teleport" | "传送" => "teleport",
+        "World" | "世界" => "world",
+        "Settings" | "设置" => "settings",
         _ => "player",
     }
 }
@@ -1192,6 +1198,8 @@ fn icon(c: &mut Canvas, name: &str, cx: f32, cy: f32, col: Colour, s: f32) {
                 c.circle_fill(cx + kx * s, cy + yy * s, 3.2 * s, col);
             }
         }
+        // The local patch: the Favourites tab's star.
+        "fav" => one_star(c, col, cx, cy, 10.0 * s),
         _ => {}
     }
 }
@@ -1251,7 +1259,8 @@ fn draw_search(
     let tx = (fx + f(40.0)).round() as i32;
     let ty = (fy + f(23.0)).round() as i32;
     if sv.query.is_empty() {
-        let hint = format!("Type to search {} {}", sv.total, sv.noun);
+        let hint =
+            crate::i18n::tr_owned(&format!("Type to search {} {}", sv.total, sv.noun));
         c.text(
             &fonts.body,
             tx + f(4.0).round() as i32,
@@ -1319,7 +1328,7 @@ fn draw_empty(
     let noun = noun.trim_end_matches('s');
     let title = {
         let inner = trunc(&fonts.body, q, f(200.0) as i32);
-        format!("No {noun} matches \"{inner}\"")
+        crate::i18n::tr_owned(&format!("No {noun} matches \"{inner}\""))
     };
     let tw = fonts.body.measure(&title);
     c.text(
@@ -1332,7 +1341,7 @@ fn draw_empty(
         None,
         0,
     );
-    let sub = "Check the spelling, or clear the search.";
+    let sub = crate::i18n::tr("Check the spelling, or clear the search.");
     let sw = fonts.help.measure(sub);
     c.text(
         &fonts.help,
@@ -1344,7 +1353,7 @@ fn draw_empty(
         None,
         0,
     );
-    let chip = "Clear search";
+    let chip = crate::i18n::tr("Clear search");
     let cw = fonts.bold.measure(chip) as f32 + f(28.0);
     c.rrect_outline(
         cx - cw / 2.0,
@@ -2034,57 +2043,57 @@ fn draw_hints(
         match kind {
             HintMode::Search => {
                 x = keycap(c, fonts, x, cy, "A-Z", None, s, &stroke) + f(6.0);
-                x = label_hint(c, fonts, x, cy, "Type", s) + f(10.0);
+                x = label_hint(c, fonts, x, cy, crate::i18n::tr("Type"), s) + f(10.0);
                 x = keycap(c, fonts, x, cy, "", Some('u'), s, &stroke);
                 x = keycap(c, fonts, x, cy, "", Some('d'), s, &stroke) + f(6.0);
-                x = label_hint(c, fonts, x, cy, "Move", s) + f(10.0);
+                x = label_hint(c, fonts, x, cy, crate::i18n::tr("Move"), s) + f(10.0);
                 x = keycap(c, fonts, x, cy, "Enter", None, s, &stroke) + f(6.0);
-                x = label_hint(c, fonts, x, cy, "Select", s) + f(10.0);
+                x = label_hint(c, fonts, x, cy, crate::i18n::tr("Select"), s) + f(10.0);
                 x = keycap(c, fonts, x, cy, "Bksp", None, s, &stroke) + f(6.0);
-                label_hint(c, fonts, x, cy, "Erase", s);
+                label_hint(c, fonts, x, cy, crate::i18n::tr("Erase"), s);
             }
             HintMode::Slider => {
                 x = keycap(c, fonts, x, cy, "", Some('l'), s, &stroke);
                 x = keycap(c, fonts, x, cy, "", Some('r'), s, &stroke) + f(6.0);
-                x = label_hint(c, fonts, x, cy, "Adjust", s) + f(10.0);
+                x = label_hint(c, fonts, x, cy, crate::i18n::tr("Adjust"), s) + f(10.0);
                 x = keycap(c, fonts, x, cy, "Bksp", None, s, &stroke) + f(6.0);
-                x = label_hint(c, fonts, x, cy, "Back", s) + f(10.0);
+                x = label_hint(c, fonts, x, cy, crate::i18n::tr("Back"), s) + f(10.0);
                 x = keycap(c, fonts, x, cy, "Tab", None, s, &stroke) + f(6.0);
-                label_hint(c, fonts, x, cy, "Tabs", s);
+                label_hint(c, fonts, x, cy, crate::i18n::tr("Tabs"), s);
             }
             HintMode::List => {
                 x = keycap(c, fonts, x, cy, "", Some('u'), s, &stroke);
                 x = keycap(c, fonts, x, cy, "", Some('d'), s, &stroke) + f(6.0);
-                x = label_hint(c, fonts, x, cy, "Move", s) + f(10.0);
+                x = label_hint(c, fonts, x, cy, crate::i18n::tr("Move"), s) + f(10.0);
                 x = keycap(c, fonts, x, cy, "Enter", None, s, &stroke) + f(6.0);
-                x = label_hint(c, fonts, x, cy, "Select", s) + f(10.0);
+                x = label_hint(c, fonts, x, cy, crate::i18n::tr("Select"), s) + f(10.0);
                 x = keycap(c, fonts, x, cy, "Bksp", None, s, &stroke) + f(6.0);
-                x = label_hint(c, fonts, x, cy, "Back", s) + f(10.0);
+                x = label_hint(c, fonts, x, cy, crate::i18n::tr("Back"), s) + f(10.0);
                 x = keycap(c, fonts, x, cy, "Tab", None, s, &stroke) + f(6.0);
-                label_hint(c, fonts, x, cy, "Tabs", s);
+                label_hint(c, fonts, x, cy, crate::i18n::tr("Tabs"), s);
             }
         }
     } else {
         match kind {
             HintMode::Slider => {
                 x = dpad(c, x, cy, true, s) + f(6.0);
-                x = label_hint(c, fonts, x, cy, "Adjust", s) + f(10.0);
+                x = label_hint(c, fonts, x, cy, crate::i18n::tr("Adjust"), s) + f(10.0);
                 x = padbtn(c, fonts, x, cy, 'B', s) + f(6.0);
-                x = label_hint(c, fonts, x, cy, "Back", s) + f(10.0);
+                x = label_hint(c, fonts, x, cy, crate::i18n::tr("Back"), s) + f(10.0);
                 x = pill(c, fonts, x, cy, "LB", s) + f(3.0);
                 x = pill(c, fonts, x, cy, "RB", s) + f(6.0);
-                label_hint(c, fonts, x, cy, "Tabs", s);
+                label_hint(c, fonts, x, cy, crate::i18n::tr("Tabs"), s);
             }
             _ => {
                 x = dpad(c, x, cy, false, s) + f(6.0);
-                x = label_hint(c, fonts, x, cy, "Move", s) + f(10.0);
+                x = label_hint(c, fonts, x, cy, crate::i18n::tr("Move"), s) + f(10.0);
                 x = padbtn(c, fonts, x, cy, 'A', s) + f(6.0);
-                x = label_hint(c, fonts, x, cy, "Select", s) + f(10.0);
+                x = label_hint(c, fonts, x, cy, crate::i18n::tr("Select"), s) + f(10.0);
                 x = padbtn(c, fonts, x, cy, 'B', s) + f(6.0);
-                x = label_hint(c, fonts, x, cy, "Back", s) + f(10.0);
+                x = label_hint(c, fonts, x, cy, crate::i18n::tr("Back"), s) + f(10.0);
                 x = pill(c, fonts, x, cy, "LB", s) + f(3.0);
                 x = pill(c, fonts, x, cy, "RB", s) + f(6.0);
-                label_hint(c, fonts, x, cy, "Tabs", s);
+                label_hint(c, fonts, x, cy, crate::i18n::tr("Tabs"), s);
             }
         }
     }

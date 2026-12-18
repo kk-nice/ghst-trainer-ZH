@@ -367,6 +367,20 @@ pub fn missing(game: &Game, m: M) -> Option<String> {
     missing_of(game, &natives(m))
 }
 
+/// The local patch: whether Spawn vehicles > Repair & clean can work — the natives it calls.
+pub fn repair_missing(game: &Game) -> Option<String> {
+    missing_of(
+        game,
+        &[
+            N::SET_VEHICLE_FIXED,
+            N::SET_VEHICLE_ENGINE_HEALTH,
+            N::SET_VEHICLE_BODY_HEALTH,
+            N::SET_VEHICLE_PETROL_TANK_HEALTH,
+            N::SET_VEHICLE_DIRT_LEVEL,
+        ],
+    )
+}
+
 // ---- State the menu sets and the game's thread keeps up -------------------------------------------------------
 
 /// Held toggles, by [`slot`].
@@ -499,6 +513,10 @@ fn num(m: M) -> f32 {
 }
 
 /// Auto repair at the start: the ini's word (on when the file or the key is missing), the row's state until it changes.
+///
+/// The local patch no longer calls this (Auto repair was removed: Invincible vehicle does the job and
+/// says it on a row the player can see); it stays here so an upstream change merges without a fight.
+#[allow(dead_code)]
 pub fn start_auto_repair(on: bool) {
     if let Some(i) = slot(M::AutoRepair) {
         ON[i].store(on, Ordering::Relaxed);
@@ -876,6 +894,29 @@ impl Game {
             self.call(N::SET_VEHICLE_DIRT_LEVEL, &[v[0], v[1], f(0.0)])?;
         }
         Ok(())
+    }
+
+    /// The local patch: Spawn vehicles > Repair & clean — v0.5.2's manual row, written so that it
+    /// reads the result back. The vehicle comes from [`Game::vehicle_h`] (`GET_VEHICLE_PED_IS_USING`),
+    /// the one path that works under VODKA/LARP; it repairs and washes it and says whether it was
+    /// damaged in the first place. Left in as a `repair:` breadcrumb for the log.
+    ///
+    /// # Safety
+    /// On the game's thread, from the deferred call.
+    pub(super) unsafe fn repair_clean(&self) -> Result<String, String> {
+        // SAFETY: forwarded.
+        let (_, v) = unsafe { self.need_vehicle() }?;
+        // SAFETY: forwarded.
+        let was = unsafe { self.vehicle_damaged(v) };
+        crate::log::breadcrumb("repair: fixing the vehicle you're in (manual row)");
+        // SAFETY: forwarded.
+        unsafe { self.repair_natives(v)? };
+        Ok(if was {
+            "Repaired and cleaned: body, engine and tank at 1000, dirt at zero, wheels back on."
+                .to_owned()
+        } else {
+            "It wasn't damaged; repaired and cleaned anyway.".to_owned()
+        })
     }
 
     /// What a clean reads of a vehicle, each `None` if its native failed.

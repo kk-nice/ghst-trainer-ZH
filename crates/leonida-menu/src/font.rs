@@ -2,6 +2,15 @@
 //! rasterised at run time (`crate::gdi` on Windows; nothing of a font is
 //! shipped), or the built-in 5x7 dot font, which needs nothing and is what
 //! tests and other platforms get.
+//!
+//! The ASCII range is baked into the atlas up front. Anything else — the
+//! Chinese of this edition above all — is rasterised the first time it is
+//! drawn and kept in the atlas's cache, so a page can hold any character
+//! the system font has without shipping a glyph table.
+
+use std::collections::HashMap;
+use std::fmt;
+use std::sync::{Arc, Mutex};
 
 /// The faces the menu uses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -27,21 +36,115 @@ pub struct Glyph {
     pub alpha: Vec<u8>,
 }
 
-/// A face at one size: the printable ASCII characters.
-#[derive(Clone, Debug, Default)]
+impl Glyph {
+    /// A picture that covers nothing: drawn as a gap, but still advances.
+    fn blank(advance: i32) -> Glyph {
+        Glyph {
+            advance,
+            ..Glyph::default()
+        }
+    }
+
+    fn is_blank(&self) -> bool {
+        self.alpha.is_empty() || self.width == 0 || self.height == 0
+    }
+}
+
+/// Draws one character the atlas does not hold yet (Chinese, and any other
+/// letter outside ASCII), at the face and size the atlas was made for.
+pub trait GlyphRaster: Send + Sync {
+    fn glyph(&self, c: char) -> Option<Glyph>;
+}
+
+/// A face at one size: the printable ASCII characters, then whatever else
+/// has been asked for since.
+#[derive(Default)]
 pub struct Atlas {
-    /// Characters 32 to 126.
-    pub glyphs: Vec<Glyph>,
+    /// Characters 32 to 126, in order.
+    pub glyphs: Vec<Arc<Glyph>>,
     /// Above and below the baseline, in pixels.
     pub ascent: i32,
     pub descent: i32,
+    /// Where letters outside ASCII come from; `None` (the dot font) has none.
+    source: Option<Arc<dyn GlyphRaster>>,
+    /// Letters asked for before, by character.
+    cache: Mutex<HashMap<char, Arc<Glyph>>>,
+}
+
+impl fmt::Debug for Atlas {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Atlas")
+            .field("glyphs", &self.glyphs.len())
+            .field("cached", &self.cache.lock().map(|c| c.len()).unwrap_or(0))
+            .field("ascent", &self.ascent)
+            .field("descent", &self.descent)
+            .finish()
+    }
 }
 
 impl Atlas {
-    /// The glyph of `c`; `?` for one it does not have.
-    pub fn glyph(&self, c: char) -> Option<&Glyph> {
-        let at = |c: u32| c.checked_sub(32).and_then(|i| self.glyphs.get(i as usize));
-        at(c as u32).or_else(|| at(u32::from(b'?')))
+    /// An atlas of `glyphs` (ASCII 32 to 126) that takes every other letter
+    /// from `source`.
+    pub fn new(
+        glyphs: Vec<Glyph>,
+        ascent: i32,
+        descent: i32,
+        source: Option<Arc<dyn GlyphRaster>>,
+    ) -> Atlas {
+        Atlas {
+            glyphs: glyphs.into_iter().map(Arc::new).collect(),
+            ascent,
+            descent,
+            source,
+            cache: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn ascii(&self, c: char) -> Option<Arc<Glyph>> {
+        let i = (c as u32).checked_sub(32)?;
+        self.glyphs.get(i as usize).cloned()
+    }
+
+    /// The glyph of `c`; `?` for one it cannot draw.
+    ///
+    /// A letter outside ASCII is rasterised on first use and kept, so this
+    /// takes the atlas's cache lock for it.
+    pub fn glyph(&self, c: char) -> Option<Arc<Glyph>> {
+        if c.is_ascii() {
+            return self.ascii(c).or_else(|| self.ascii('?'));
+        }
+        if let Ok(cache) = self.cache.lock()
+            && let Some(g) = cache.get(&c)
+        {
+            return Some(g.clone());
+        }
+        let Some(source) = &self.source else {
+            return self.ascii('?');
+        };
+        match source.glyph(c).filter(|g| !g.is_blank()) {
+            Some(g) => {
+                let g = Arc::new(g);
+                if let Ok(mut cache) = self.cache.lock() {
+                    cache.insert(c, g.clone());
+                }
+                Some(g)
+            }
+            // A letter the font has not got: a gap the width of a space, so
+            // text keeps its shape instead of turning into a row of `?`.
+            None => Some(Arc::new(self.space())),
+        }
+    }
+
+    /// A space: the width to leave for a letter nothing can draw.
+    fn space(&self) -> Glyph {
+        self.ascii(' ')
+            .map(|g| (*g).clone())
+            .unwrap_or(Glyph::blank(self.ascent / 2))
+    }
+
+    /// How far the pen moves for `c`.
+    pub fn advance(&self, c: char) -> i32 {
+        self.glyph(c).map(|g| g.advance).unwrap_or(0)
     }
 
     /// How wide `text` is.
@@ -118,11 +221,9 @@ impl FontSource for Dots {
                 }
             })
             .collect();
-        Atlas {
-            glyphs,
-            ascent: 8 * dot as i32,
-            descent: 2 * dot as i32,
-        }
+        // No source: a letter outside ASCII has no picture, and `glyph`
+        // answers `?` for it.
+        Atlas::new(glyphs, 8 * dot as i32, 2 * dot as i32, None)
     }
 }
 
@@ -193,6 +294,33 @@ fn dots(c: u8) -> [u8; 7] {
 mod tests {
     use super::*;
 
+    /// A source with a picture for one letter only, to test the cache and
+    /// the fallbacks without a system font.
+    struct One;
+
+    impl GlyphRaster for One {
+        fn glyph(&self, c: char) -> Option<Glyph> {
+            (c == '中').then(|| Glyph {
+                width: 2,
+                height: 2,
+                left: 0,
+                top: 2,
+                advance: 12,
+                alpha: vec![255; 4],
+            })
+        }
+    }
+
+    fn atlas() -> Atlas {
+        let a = Dots.atlas(Face::Body, 20);
+        Atlas::new(
+            a.glyphs.iter().map(|g| (**g).clone()).collect(),
+            a.ascent,
+            a.descent,
+            Some(Arc::new(One)),
+        )
+    }
+
     #[test]
     fn dots_cover_ascii_and_measure() {
         let a = Dots.atlas(Face::Body, 20);
@@ -200,11 +328,32 @@ mod tests {
         assert_eq!(a.measure("AB"), 2 * 12);
         assert_eq!(a.height(), 20);
         // A character it has no glyph for is drawn as `?`.
-        assert_eq!(
-            a.glyph('\u{e9}').unwrap().alpha,
-            a.glyph('?').unwrap().alpha
-        );
+        assert_eq!(a.glyph('\u{e9}').unwrap().alpha, a.glyph('?').unwrap().alpha);
         // Bold is wider.
         assert!(Dots.atlas(Face::Bold, 20).measure("A") > a.measure("A"));
+    }
+
+    #[test]
+    fn letters_outside_ascii_come_from_the_source_once() {
+        let a = atlas();
+        let g = a.glyph('中').unwrap();
+        assert_eq!((g.width, g.advance), (2, 12));
+        assert_eq!(a.measure("中中"), 24);
+        // The second look comes from the cache, not the source.
+        assert_eq!(a.cache.lock().unwrap().len(), 1);
+        assert!(Arc::ptr_eq(&g, &a.glyph('中').unwrap()));
+    }
+
+    #[test]
+    fn a_letter_the_font_has_not_got_is_a_space_not_a_question_mark() {
+        let a = atlas();
+        let g = a.glyph('한').unwrap();
+        let space = a.glyph(' ').unwrap();
+        assert_eq!((g.width, g.advance), (space.width, space.advance));
+        // And a source-less atlas answers `?`, as before.
+        assert_eq!(
+            Dots.atlas(Face::Body, 20).glyph('中').unwrap().alpha,
+            Dots.atlas(Face::Body, 20).glyph('?').unwrap().alpha
+        );
     }
 }

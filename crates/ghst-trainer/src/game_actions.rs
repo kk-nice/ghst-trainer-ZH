@@ -141,6 +141,8 @@ pub enum Request {
     Kit(kit::K),
     /// Teleport > Teleport vehicle to waypoint: the driven land vehicle to the road node nearest the waypoint ([`tpveh`]).
     TeleportVehicle,
+    /// The local patch: Spawn vehicles > Repair & clean — v0.5.2's manual row, reading its result back ([`more::Game::repair_clean`]).
+    RepairClean,
 }
 
 /// The title's functions, each at the address its pattern gave.
@@ -916,6 +918,8 @@ impl Game {
             Request::MoneyStatus => unsafe { self.money_status() },
             // SAFETY: forwarded from this function's contract.
             Request::TeleportVehicle => unsafe { self.teleport_vehicle_to_waypoint() },
+            // SAFETY: forwarded from this function's contract.
+            Request::RepairClean => unsafe { self.repair_clean() },
         }
     }
 
@@ -1097,6 +1101,7 @@ impl Game {
                             | Request::Money(_)
                             | Request::MoneyStatus
                             | Request::TeleportVehicle
+                            | Request::RepairClean
                             | Request::Kit(_)
                     ) || viper::is_waypoint(&request)
                     {
@@ -1377,6 +1382,8 @@ fn ours(id: &str) -> bool {
                 | "player.wanted"
                 | "player.heat_clear"
                 | "teleport.vehicle_waypoint"
+                // The local patch: Spawn vehicles > Repair & clean.
+                | "vehicle.repair_clean"
                 | "player.never_wanted"
                 | "time.hour"
                 | "time.forward"
@@ -1433,6 +1440,10 @@ fn available(id: &str) -> Option<Result<(), String>> {
     }
     Some(match id {
         "player.heal" => game.heal_ready(),
+        // The local patch: the manual repair needs the five natives it calls.
+        "vehicle.repair_clean" => game
+            .ready(&[], true)
+            .and_then(|()| more::repair_missing(game).map_or(Ok(()), Err)),
         "world.inspect" => game.ready(&[], false),
         "player.god" => game.ready(&[], true).and_then(|()| {
             [PLAYER_PED_ID, SET_ENTITY_INVINCIBLE]
@@ -1675,6 +1686,11 @@ fn apply(id: &str, value: Value) -> Option<Result<Option<String>, String>> {
         ("teleport.vehicle_waypoint", _) => asked(
             Request::TeleportVehicle,
             "Asked to move your vehicle to the road nearest the waypoint (tpveh: lines in the log).".into(),
+        ),
+        // The local patch: v0.5.2's manual row; the game's answer replaces this line at its next update.
+        ("vehicle.repair_clean", _) => asked(
+            Request::RepairClean,
+            "Asked to repair and clean the vehicle you're in (a repair: line in the log).".into(),
         ),
         ("player.heat_clear", _) => asked(
             Request::HeatClear,
@@ -2367,15 +2383,17 @@ mod tests {
             .collect();
         // Every row but the menu's own and the teleports (the menu's player hook) is the game actions'; Undo teleport
         // (v0.5.4) and teleport to waypoint with the vehicle are the game actions' too.
-        for id in &ids {
+        for &id in &ids {
+            // The local patch: a Favourites row is answered as the row it stands for.
+            let id = leonida_menu::tree::unfav(id);
             let menus = id.starts_with("go.")
                 || (id.starts_with("teleport.")
-                    && !matches!(*id, "teleport.vehicle_waypoint" | "teleport.undo"))
+                    && !matches!(id, "teleport.vehicle_waypoint" | "teleport.undo"))
                 || id.starts_with("menu.")
                 || id.starts_with("settings.")
                 || id.starts_with("hdr.")
-                || *id == "world.mission_patches"
-                || *id == "vehicles.spawn_mode";
+                || id == "world.mission_patches"
+                || id == "vehicles.spawn_mode";
             assert_eq!(ours(id), !menus, "{id}");
         }
         for id in [

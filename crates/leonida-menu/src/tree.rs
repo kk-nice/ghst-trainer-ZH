@@ -23,29 +23,54 @@ use crate::knobs;
 use crate::model::{Backend, Id, Item, Kind, Page, Value};
 use crate::peds::{self, PEDS, PINNED};
 
-const PLAYER: usize = 0;
-const CHARACTER: usize = 1;
-const WEAPONS_PAGE: usize = 2;
-const VEHICLES_PAGE: usize = 3;
-const MOTORBIKES_PAGE: usize = 4;
-const BOATS_PAGE: usize = 5;
-const AIRCRAFT_PAGE: usize = 6;
-const TELEPORT: usize = 7;
-const WORLD: usize = 8;
-const SETTINGS: usize = 9;
-const WEATHER: usize = 10;
-const TIME: usize = 11;
-const CUSTOMIZE: usize = 12;
-const INFO: usize = 13;
-const ATTRIBUTES: usize = 14;
-const MONEY: usize = 15;
-const VEHICLE_MORE: usize = 16;
-const RIMS_PAGE: usize = 17;
-const PAGES: usize = RIMS_PAGE + 1;
+/// Favourites: the rows used every session, first, so the menu opens on them (the local patch).
+const FAVS: usize = 0;
+const PLAYER: usize = 1;
+const CHARACTER: usize = 2;
+const WEAPONS_PAGE: usize = 3;
+/// Spawn vehicles: a root tab that only holds the four model lists below (the local patch).
+const VEHICLES_PAGE: usize = 4;
+const TELEPORT: usize = 5;
+const WORLD: usize = 6;
+const SETTINGS: usize = 7;
+// From here on these are sub pages, not root tabs: the four spawn lists became sub pages
+// when the vehicle tabs were merged into one card (the local patch).
+const WEATHER: usize = 8;
+const TIME: usize = 9;
+const CUSTOMIZE: usize = 10;
+const INFO: usize = 11;
+const ATTRIBUTES: usize = 12;
+const MONEY: usize = 13;
+const VEHICLE_MORE: usize = 14;
+const RIMS_PAGE: usize = 15;
+const CARS_PAGE: usize = 16;
+const MOTORBIKES_PAGE: usize = 17;
+const BOATS_PAGE: usize = 18;
+const AIRCRAFT_PAGE: usize = 19;
+const PAGES: usize = AIRCRAFT_PAGE + 1;
 const TABS: usize = SETTINGS + 1;
+
+/// The local patch: the Favourites rows are the same switches and actions the pages below have,
+/// under ids of their own. This is the whole of them — no row's code is written twice.
+const FAV_ALIASES: [(&str, &str); 4] = [
+    ("fav.god", "player.god"),
+    ("fav.heat_clear", "player.heat_clear"),
+    ("fav.tp_waypoint", "world.waypoint"),
+    ("fav.repair_clean", "vehicle.repair_clean"),
+];
+
+/// A Favourites id as the id it stands for; every other id comes back as it is.
+pub fn unfav(id: Id) -> Id {
+    FAV_ALIASES
+        .iter()
+        .find(|(fav, _)| *fav == id)
+        .map_or(id, |&(_, real)| real)
+}
 
 pub const SIDE_LABELS: [&str; 2] = ["Right", "Left"];
 pub const MOTION_LABELS: [&str; 3] = ["Full", "Reduced", "Off"];
+/// Settings > Language (the local patch); the second one is in Chinese on purpose.
+pub const LANG_LABELS: [&str; 2] = ["English", "中文"];
 pub const RELATIONSHIP_LABELS: [&str; 5] = [
     "Story",
     "1/4 - Running on Empty",
@@ -143,6 +168,9 @@ const WEATHER_LABELS: [&str; 19] = {
 
 /// The prefix of a vehicle row's id; the rest is the model's name.
 pub const MODEL_PREFIX: &str = "model.";
+
+/// The aircraft the Aircraft page opens on: the smallest one in the catalog (the local patch).
+const AIRCRAFT_FIRST: &str = "model.duster";
 /// The prefix of a weapon row's id; the rest is its item hash in hex.
 pub const WEAPON_PREFIX: &str = "weapon.";
 
@@ -299,6 +327,16 @@ fn by_class(items: Vec<Item>) -> Split {
             vehicles.extend(rows);
         }
     }
+    // The first row of the Aircraft page is the one the ghost preview (Settings > Ghost preview)
+    // puts in front of you the moment the page opens. Sorted by name that was Bottcher 015A, an
+    // airliner-sized thing that fills most of the screen and shoves the world around, so the
+    // smallest plane is moved to the front (the local patch).
+    if let Some(at) = aircraft.iter().position(|i| i.id == AIRCRAFT_FIRST)
+        && at > 0
+    {
+        let first = aircraft.remove(at);
+        aircraft.insert(0, first);
+    }
     Split {
         vehicles,
         motorbikes,
@@ -448,13 +486,21 @@ fn current_vehicle_items() -> Vec<Item> {
         )
         .hide_when_searching()
         .new_test(),
+        action(
+            "vehicle.repair_clean",
+            "Repair & clean",
+            "Repairs and washes the vehicle you're in: dents and missing wheels come back, body, engine and tank health to 1000, dirt to zero, and it says at once whether it was damaged (a repair: line in the log). This is v0.5.2's manual row with a version that reads the result back: the vehicle is taken with GET_VEHICLE_PED_IS_USING, so it reads under VODKA/LARP too. To make the car simply never break, turn on Invincible vehicle; this row is for letting it break and fixing it when you want.",
+        )
+        .hide_when_searching()
+        .new_ok()
+        .new_test(),
         action("vehicle.boost", "Boost", "Shoots it forward.")
             .hide_when_searching()
             .new_test(),
         toggle(
             "vehicle.god",
             "Invincible vehicle",
-            "The vehicle you're in takes no damage.",
+            "The vehicle you're in takes no damage: it also can't be dented, its glass doesn't break and its tyres don't burst (the local patch: before, this row only stopped it blowing up). It keeps holding, and takes over the next vehicle you get in. Your own invincibility is Player > God mode; they're separate.",
         )
         .hide_when_searching(),
         toggle(
@@ -508,6 +554,41 @@ pub fn pages() -> Vec<Page> {
         p.searchable = searchable;
         p.tab = true;
     };
+    mark_tab(
+        &mut pages[FAVS],
+        "Favourites",
+        vec![
+            toggle(
+                "fav.god",
+                "God mode",
+                "You take no damage from anything. The same switch as Player > God mode, moved to the front.",
+            )
+            .new_ok()
+            .new_test(),
+            action(
+                "fav.heat_clear",
+                "Clear wanted",
+                "Loses the police and clears the heat: your police incident, the law's records on you and your vehicle, and police reports. The same thing as Player > Clear wanted level and heat.",
+            )
+            .new_ok()
+            .new_test(),
+            action(
+                "fav.tp_waypoint",
+                "Teleport to waypoint (with car)",
+                "Takes you to the waypoint on your map. While you drive a car, bike or truck it comes with you; a boat is put on open water at the waypoint (it refuses if there is none); not in an aircraft or a train. The same thing as Teleport > To waypoint. Set the waypoint on the phone map first, then take this row.",
+            )
+            .new_ok()
+            .new_test(),
+            action(
+                "fav.repair_clean",
+                "Repair & clean",
+                "Repairs and washes the vehicle you're in: dents and missing wheels come back, body, engine and tank health to 1000, dirt to zero, and it says at once whether it was damaged. The same thing as Spawn vehicles > Cars > Repair & clean; to make the car simply never break, turn on Invincible vehicle.",
+            )
+            .new_ok()
+            .new_test(),
+        ],
+        false,
+    );
     mark_tab(
         &mut pages[PLAYER],
         "Player",
@@ -582,31 +663,72 @@ pub fn pages() -> Vec<Page> {
         .map(|v| v.iter().map(String::as_str).collect::<Vec<_>>())
         .unwrap_or_default();
     let split = by_class(vehicle_items(extra.into_iter()));
-    let mut vehicles = current_vehicle_items();
-    vehicles.extend(split.vehicles);
+    // The four spawn tabs became one card: the current-vehicle rows open the card, and the
+    // four model lists open as sub pages under Spawn (the local patch).
+    let mut card = current_vehicle_items();
+    card.extend([
+        page(
+            "go.cars",
+            "Cars",
+            "Every land vehicle: cars, trucks, SUVs, off-roaders. Grouped by class, type to filter.",
+            CARS_PAGE,
+        )
+        .new_ok()
+        .new_test(),
+        page(
+            "go.aircraft",
+            "Aircraft",
+            "Everything that flies, from the smallest Bottcher Duster up to airliners. The first row is the smallest one, so the ghost preview doesn't block the view.",
+            AIRCRAFT_PAGE,
+        )
+        .new_ok()
+        .new_test(),
+        page(
+            "go.boats",
+            "Boats",
+            "Every boat, grouped by class. Spawned on open water; it refuses where there is none.",
+            BOATS_PAGE,
+        )
+        .new_ok()
+        .new_test(),
+        page(
+            "go.motorbikes",
+            "Motorbikes",
+            "Every motorbike and bicycle, grouped by class.",
+            MOTORBIKES_PAGE,
+        )
+        .new_ok()
+        .new_test(),
+    ]);
     pages[VEHICLES_PAGE] = Page {
-        title: "Vehicles",
-        items: vehicles,
-        searchable: true,
+        title: "Spawn vehicles",
+        items: card,
+        searchable: false,
         tab: true,
+    };
+    pages[CARS_PAGE] = Page {
+        title: "Cars",
+        items: split.vehicles,
+        searchable: true,
+        tab: false,
     };
     pages[MOTORBIKES_PAGE] = Page {
         title: "Motorbikes",
         items: split.motorbikes,
         searchable: true,
-        tab: true,
+        tab: false,
     };
     pages[BOATS_PAGE] = Page {
         title: "Boats",
         items: split.boats,
         searchable: true,
-        tab: true,
+        tab: false,
     };
     pages[AIRCRAFT_PAGE] = Page {
         title: "Aircraft",
         items: split.aircraft,
         searchable: true,
-        tab: true,
+        tab: false,
     };
     pages[TELEPORT] = Page {
         title: "Teleport",
@@ -845,6 +967,15 @@ pub fn pages() -> Vec<Page> {
                 "Full plays every animation; Reduced skips all but the selection plate; Off jumps instantly.",
                 Kind::Choice(&MOTION_LABELS),
             ),
+            // The local patch: the menu's language, switched here and kept in ghst-trainer.ini.
+            Item::new(
+                "settings.lang",
+                "Language",
+                "The language the menu is drawn in. English is the source; Chinese comes from a table, and a line the table doesn't know stays English. Chosen here it changes at once and is kept as lang = en|zh in ghst-trainer.ini.",
+                Kind::Choice(&LANG_LABELS),
+            )
+            .new_ok()
+            .new_test(),
             toggle(
                 "settings.mission_patches",
                 "Allow mission script patches",
@@ -880,13 +1011,6 @@ pub fn pages() -> Vec<Page> {
         items: vec![
         action("more.veh_fix_tyres", "Fix tyres", "Mends every burst tyre.").new_test(),
         toggle("more.veh_tyres", "Bulletproof tyres", "Tyres never burst.").new_ok(),
-        toggle(
-            "more.veh_autorepair",
-            "Auto repair",
-            "On every time the game starts (turn it off here and it stays off, kept as auto_repair in ghst-trainer.ini). Keeps the vehicle you're in fixed and unbreakable: repaired whenever it is damaged (at most once a second), invincible, tyres that can't burst. Your own god mode is separate and starts off.",
-        )
-        .new_ok()
-        .new_test(),
         toggle("more.veh_invisible", "Invisible vehicle", "Nobody sees the vehicle you're in.").new_ok(),
         toggle("more.veh_seatbelt", "Seatbelt", "You never fall off a bike or out through the windscreen.").new_ok(),
         action("more.veh_doors_open", "Open doors", "Opens every door.").new_ok(),
@@ -1088,6 +1212,11 @@ pub fn pages() -> Vec<Page> {
     let _ = TABS;
     // v0.5.7: rows that likely can't work under SixM (6M) get the orange star and a note; none is disabled.
     crate::sixm::mark(&mut pages);
+    // The local patch: the source is English; with `lang = zh` the table goes on here, once, before
+    // anything is drawn or searched. English leaves every row exactly as the upstream has it.
+    for page in &mut pages {
+        crate::i18n::localize_page(page);
+    }
     pages
 }
 
@@ -1111,6 +1240,7 @@ fn menus_own(id: Id) -> bool {
                 | "menu.side"
                 | "menu.opacity"
                 | "menu.motion"
+                | "settings.lang"
                 | "settings.mission_patches"
                 | "world.mission_patches"
                 | "settings.previews"
@@ -1123,6 +1253,8 @@ fn menus_own(id: Id) -> bool {
 
 impl Backend for Leonida {
     fn value(&self, id: Id) -> Value {
+        // The local patch: a Favourites row reads the value of the row it stands for.
+        let id = unfav(id);
         match id {
             "menu.scale" => Value::Number(f64::from(knobs::MENU_SCALE.get())),
             "menu.side" => {
@@ -1132,6 +1264,11 @@ impl Backend for Leonida {
             "menu.motion" => {
                 Value::Index(knobs::MENU_MOTION.load(std::sync::atomic::Ordering::Relaxed) as usize)
             }
+            // The local patch: which language the menu is drawn in.
+            "settings.lang" => Value::Index(match crate::i18n::lang() {
+                crate::config::Lang::En => 0,
+                crate::config::Lang::Zh => 1,
+            }),
             "settings.mission_patches" | "world.mission_patches" => {
                 Value::Bool(crate::config::mission_patches())
             }
@@ -1147,12 +1284,14 @@ impl Backend for Leonida {
     }
 
     fn set(&mut self, id: Id, value: Value) -> Result<Option<String>, String> {
+        let id = unfav(id);
         let result = self.set_row(id, value);
         crate::sixm::note_apply(id, &result);
         result
     }
 
     fn available(&self, id: Id) -> Result<(), String> {
+        let id = unfav(id);
         if menus_own(id) {
             Ok(())
         } else {
@@ -1203,6 +1342,23 @@ impl Leonida {
             }
             ("menu.motion", Value::Index(i)) => {
                 knobs::MENU_MOTION.store(i.min(2) as u8, std::sync::atomic::Ordering::Relaxed);
+            }
+            // The local patch: switch the menu's language now and write it to ghst-trainer.ini.
+            ("settings.lang", Value::Index(i)) => {
+                let lang = if i == 1 {
+                    crate::config::Lang::Zh
+                } else {
+                    crate::config::Lang::En
+                };
+                crate::i18n::set_lang(lang);
+                crate::i18n::ask_relocalize();
+                let kept = crate::config::save_lang(lang).is_ok();
+                knobs::log(&format!("lang: {} (lang = {})", LANG_LABELS[usize::from(i == 1)], lang.code()));
+                return Ok(Some(if kept {
+                    format!("Language: {}. Kept in ghst-trainer.ini.", LANG_LABELS[usize::from(i == 1)])
+                } else {
+                    format!("Language: {} for this session (the ini was not written).", LANG_LABELS[usize::from(i == 1)])
+                }));
             }
             ("settings.mission_patches" | "world.mission_patches", Value::Bool(on)) => {
                 crate::config::set_mission_patches(on);
@@ -1383,19 +1539,100 @@ mod tests {
         assert_eq!(
             tabs,
             [
+                "Favourites",
                 "Player",
                 "Character",
                 "Weapons",
-                "Vehicles",
-                "Motorbikes",
-                "Boats",
-                "Aircraft",
+                "Spawn vehicles",
                 "Teleport",
                 "World",
                 "Settings"
             ]
         );
         assert_eq!(pages.iter().filter(|p| p.tab).count(), TABS);
+    }
+
+    /// The local patch: the four spawn lists are sub pages of one card, and the card's first
+    /// screen holds the current-vehicle rows and the four entries.
+    #[test]
+    fn the_spawn_card_opens_the_four_model_pages() {
+        use crate::model::Kind;
+        let p = pages();
+        let hub = &p[VEHICLES_PAGE];
+        assert_eq!(hub.title, "Spawn vehicles");
+        assert!(hub.tab, "the card is a root tab");
+        let labels: Vec<&str> = hub.items.iter().map(|i| i.label).collect();
+        assert_eq!(
+            &labels[..9],
+            [
+                "Spawn mode",
+                "Current vehicle",
+                "Flip upright",
+                "Repair & clean",
+                "Boost",
+                "Invincible vehicle",
+                "Engine",
+                "More power",
+                "More vehicle options"
+            ]
+        );
+        assert_eq!(labels[9], "Spawn", "the four entries sit under Spawn");
+        assert_eq!(
+            labels[10..],
+            ["Cars", "Aircraft", "Boats", "Motorbikes"],
+            "then the four model pages, in this order"
+        );
+        let targets: Vec<usize> = hub.items[10..]
+            .iter()
+            .map(|i| match i.kind {
+                Kind::Submenu(to) => to,
+                _ => panic!("{} is not a sub page", i.label),
+            })
+            .collect();
+        assert_eq!(
+            targets,
+            [CARS_PAGE, AIRCRAFT_PAGE, BOATS_PAGE, MOTORBIKES_PAGE]
+        );
+        for (row, to) in hub.items[10..].iter().zip(&targets) {
+            assert_eq!(p[*to].title, row.label, "the sub page is titled like its row");
+            assert!(!p[*to].tab, "{} must not be a root tab", p[*to].title);
+            assert!(p[*to].searchable, "{} keeps its filter", p[*to].title);
+        }
+        let cars = &p[CARS_PAGE];
+        assert!(!cars.items.iter().any(|i| i.id == "vehicles.spawn_mode"));
+        assert!(!cars.items.iter().any(|i| i.id == "hdr.vehicle.current"));
+        assert!(!cars.items.iter().any(|i| i.id == "vehicle.flip"));
+        assert!(!cars.items.iter().any(|i| i.id == "vehicle.repair_clean"));
+    }
+
+    /// The local patch: the Favourites tab repeats three of the most used rows and the repair.
+    #[test]
+    fn the_favourites_tab_repeats_the_rows_it_can() {
+        use crate::model::Kind;
+        let p = pages();
+        assert_eq!(p[FAVS].title, "Favourites");
+        assert!(p[FAVS].tab && !p[FAVS].searchable);
+        let rows: Vec<(&str, &str)> = p[FAVS]
+            .items
+            .iter()
+            .map(|i| (i.id, i.label))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("fav.god", "God mode"),
+                ("fav.heat_clear", "Clear wanted"),
+                ("fav.tp_waypoint", "Teleport to waypoint (with car)"),
+                ("fav.repair_clean", "Repair & clean")
+            ]
+        );
+        for item in &p[FAVS].items {
+            assert!(
+                matches!(item.kind, Kind::Toggle | Kind::Action),
+                "{} has to work on its own, without a page under it",
+                item.id
+            );
+        }
     }
 
     #[test]
@@ -1427,17 +1664,19 @@ mod tests {
         let vehicles = &vehicles[1..];
         assert_eq!(vehicles[0], "Current vehicle");
         assert_eq!(
-            &vehicles[1..6],
+            &vehicles[1..7],
             [
                 "Flip upright",
+                // The local patch: v0.5.2's manual repair, back as a row of its own.
+                "Repair & clean",
                 "Boost",
                 "Invincible vehicle",
                 "Engine",
                 "More power"
             ]
         );
-        assert_eq!(vehicles[6], "More vehicle options");
-        assert_eq!(vehicles[7], "Spawn");
+        assert_eq!(vehicles[7], "More vehicle options");
+        assert_eq!(vehicles[8], "Spawn");
         assert_eq!(
             labels(WORLD)[..15],
             [
@@ -1470,7 +1709,7 @@ mod tests {
             5 + WEAPON_SETS.len() + WEAPONS.len()
         );
         assert_eq!(
-            p[VEHICLES_PAGE]
+            p[CARS_PAGE]
                 .items
                 .iter()
                 .filter(|i| i.id.starts_with(MODEL_PREFIX))
@@ -1513,7 +1752,9 @@ mod tests {
             );
         }
         assert!(p[CHARACTER].searchable);
-        assert!(p[VEHICLES_PAGE].searchable && p[WEAPONS_PAGE].searchable);
+        // The local patch: the card itself is a short list of rows; the four model pages keep the filter.
+        assert!(!p[VEHICLES_PAGE].searchable && p[CARS_PAGE].searchable);
+        assert!(p[WEAPONS_PAGE].searchable);
         assert!(!p[PLAYER].searchable);
         let hashes: Vec<_> = items.iter().filter_map(|i| ped_hash(i.id)).collect();
         assert_eq!(
@@ -1539,7 +1780,7 @@ mod tests {
                 .collect()
         };
         let (mut cars, boats, air) = (
-            models(VEHICLES_PAGE),
+            models(CARS_PAGE),
             models(BOATS_PAGE),
             models(AIRCRAFT_PAGE),
         );
@@ -1611,13 +1852,13 @@ mod tests {
                 .any(|i| i.id == "model.buzzard")
         );
         assert!(
-            !p[VEHICLES_PAGE]
+            !p[CARS_PAGE]
                 .items
                 .iter()
                 .any(|i| i.id == "model.dibnah" || i.id == "model.buzzard")
         );
         assert!(
-            p[VEHICLES_PAGE]
+            p[CARS_PAGE]
                 .items
                 .iter()
                 .any(|i| i.id == "model.trailerboats1")
@@ -1656,8 +1897,8 @@ mod tests {
         let mut m = Menu::new(pages(), 11);
         m.handle(Input::Toggle, &mut b);
         let v = m.view(&b);
-        assert_eq!(v.caption, "Player");
-        assert_eq!(v.tab, PLAYER);
+        assert_eq!(v.caption, "Favourites");
+        assert_eq!(v.tab, FAVS);
         // v0.5.8: never greyed out; while the game is still loading, no star either
         assert!(v.rows[0].enabled && v.rows[0].badge == pages()[0].items[0].badge);
         assert!(v.footer_warns && v.footer.contains("ghst-trainer.log"));
@@ -1787,7 +2028,8 @@ mod duplicate_tests {
     fn every_vehicle_is_listed_once_under_its_class() {
         use crate::classes::{Group, group_of};
         let p = pages();
-        let spawn = [VEHICLES_PAGE, MOTORBIKES_PAGE, BOATS_PAGE, AIRCRAFT_PAGE];
+        // The local patch: the four model pages, not the card above them.
+        let spawn = [CARS_PAGE, MOTORBIKES_PAGE, BOATS_PAGE, AIRCRAFT_PAGE];
         let mut all = Vec::new();
         for &page in &spawn {
             let mut header: Option<&str> = None;
@@ -2012,6 +2254,10 @@ mod duplicate_tests {
             "Stamina",
             "Melee",
             "Focus",
+            // The local patch: Favourites keeps the same switches as Player.
+            "God mode",
+            // The local patch: and the same repair as Spawn vehicles.
+            "Repair & clean",
         ];
         let mut seen = std::collections::HashMap::<&str, usize>::new();
         for r in rows.iter().filter(|r| !r.header) {

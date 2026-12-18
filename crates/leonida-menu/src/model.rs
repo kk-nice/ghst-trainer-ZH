@@ -192,10 +192,11 @@ pub fn unsure_badge(badge: Badge, why: Option<&str>) -> Badge {
 
 /// The footer note of a row that may not work: the reason, after [MAY_NOT_WORK] unless the game is still loading.
 pub fn unsure_note(why: &str) -> String {
+    // The local patch: the reason comes from the backend in English; the table turns it around.
     if still_loading(why) {
-        why.to_owned()
+        crate::i18n::tr_owned(why)
     } else {
-        format!("{MAY_NOT_WORK}{why}")
+        format!("{}{}", crate::i18n::tr(MAY_NOT_WORK), crate::i18n::tr_owned(why))
     }
 }
 
@@ -430,6 +431,44 @@ impl Menu {
 
     fn is_tab(&self, page: usize) -> bool {
         page < self.tabs
+    }
+
+    /// Replaces the pages under the cursor, the cursor kept: the local patch uses it when Settings >
+    /// Language swaps the whole tree for the other language while the menu is open.
+    pub fn repage(&mut self, pages: Vec<Page>) {
+        assert!(!pages.is_empty(), "a menu has a first page");
+        let tabs = pages
+            .iter()
+            .take_while(|p| p.tab)
+            .count()
+            .max(1)
+            .min(pages.len());
+        let counts: Vec<usize> = pages.iter().map(|p| p.items.len()).collect();
+        self.pages = pages;
+        self.tabs = tabs;
+        let fix = |c: &mut Cursor| {
+            c.page = c.page.min(counts.len() - 1);
+            c.selected = c.selected.min(counts[c.page].saturating_sub(1));
+            c.scroll = c.scroll.min(c.selected);
+        };
+        for c in &mut self.stack {
+            fix(c);
+        }
+        for c in &mut self.tab_at {
+            fix(c);
+        }
+        self.tab_at.resize(
+            self.tabs,
+            Cursor {
+                page: 0,
+                selected: 0,
+                scroll: 0,
+            },
+        );
+        for (page, at) in self.tab_at.iter_mut().enumerate() {
+            at.page = page;
+        }
+        self.land_on_selectable();
     }
 
     fn list_visible(&self) -> usize {
@@ -915,9 +954,10 @@ impl Menu {
             return;
         }
         self.message = match backend.set(item.id, value) {
-            Ok(Some(line)) => Some((line, FooterKind::Success, now)),
+            // The local patch: one exit for every receipt, so the table translates them all.
+            Ok(Some(line)) => Some((crate::i18n::tr_owned(&line), FooterKind::Success, now)),
             Ok(None) => None,
-            Err(why) => Some((why, FooterKind::Error, now)),
+            Err(why) => Some((crate::i18n::tr_owned(&why), FooterKind::Error, now)),
         };
     }
 

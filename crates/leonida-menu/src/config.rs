@@ -67,6 +67,26 @@ pub struct Config {
     /// panel_opacity, motion, mission_patches, weapon_pickups). It is not read: every row starts at its built-in
     /// default. The DLL logs one line about it.
     pub ignored_menu_keys: bool,
+    /// `lang = en|zh` (the local patch): the language the menu is drawn in. English is the source, so a
+    /// missing key means English; the Chinese comes from the table at run time.
+    pub lang: Lang,
+}
+
+/// The two languages the menu can be drawn in (the local patch).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Lang {
+    En,
+    Zh,
+}
+
+impl Lang {
+    /// The two-letter code the ini uses.
+    pub fn code(self) -> &'static str {
+        match self {
+            Lang::En => "en",
+            Lang::Zh => "zh",
+        }
+    }
 }
 
 /// NOS's key when none is set: Left Shift.
@@ -91,6 +111,7 @@ impl Default for Config {
             money: true,
             auto_repair: true,
             ignored_menu_keys: false,
+            lang: Lang::En,
         }
     }
 }
@@ -173,6 +194,14 @@ pub fn parse(text: &str) -> (Config, Vec<String>) {
                 Some(on) => config.money = on,
                 None => notes.push(format!("{at}: money {value:?} is not on or off")),
             },
+            // The local patch: the language the menu is drawn in. English is the source; Chinese is a table.
+            ("trainer", "lang") | ("menu", "lang") => {
+                match value.to_ascii_lowercase().as_str() {
+                    "en" | "english" => config.lang = Lang::En,
+                    "zh" | "zh-cn" | "zh_cn" | "chinese" | "cn" => config.lang = Lang::Zh,
+                    _ => notes.push(format!("{at}: lang {value:?} is not en or zh")),
+                }
+            }
             ("trainer", "companion") => match parse_model_hash(value) {
                 Some(h) => config.companion = h,
                 None => notes.push(format!(
@@ -228,6 +257,8 @@ pub fn apply(config: &Config, path: PathBuf) {
     MISSION_PATCHES.store(config.mission_patches, Ordering::Relaxed);
     SPAWN_INSIDE.store(config.spawn_inside, Ordering::Relaxed);
     GHOST_PREVIEW.store(config.ghost_preview, Ordering::Relaxed);
+    // The local patch: `lang = zh` turns the table on before the first page is built.
+    crate::i18n::set_lang(config.lang);
 }
 
 /// Vehicles tab > Spawn mode: whether a spawned vehicle is entered (driver's seat, engine on).
@@ -253,6 +284,12 @@ pub fn set_ghost_preview(on: bool) {
 /// Sets Auto repair and writes `auto_repair = yes|no` into `ghst-trainer.ini`.
 pub fn set_auto_repair(on: bool) -> Result<(), String> {
     write_setting("auto_repair", if on { "yes" } else { "no" })
+}
+
+/// The local patch: writes `lang = en|zh` into `ghst-trainer.ini`, so Settings > Language keeps
+/// across restarts.
+pub fn save_lang(lang: Lang) -> Result<(), String> {
+    write_setting("lang", lang.code())
 }
 
 pub fn weapon_pickups() -> bool {
@@ -510,9 +547,10 @@ mod tests {
         }
         assert_eq!(
             writers.len(),
-            1,
-            "only auto_repair may be written: {writers:?}"
+            2,
+            "only auto_repair and the local patch's lang may be written: {writers:?}"
         );
-        assert!(writers[0].contains("auto_repair"), "{writers:?}");
+        assert!(writers.iter().any(|w| w.contains("\"auto_repair\"")), "{writers:?}");
+        assert!(writers.iter().any(|w| w.contains("fn save_lang") || w.contains("lang.code()")), "{writers:?}");
     }
 }

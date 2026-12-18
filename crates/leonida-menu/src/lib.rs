@@ -32,6 +32,9 @@ pub mod gdi;
 #[cfg(windows)]
 mod gdiplus;
 pub mod input;
+/// The local patch: the English -> Chinese table the menu is drawn from at run time.
+pub mod i18n;
+mod i18n_zh;
 pub mod kit;
 pub mod knobs;
 pub mod model;

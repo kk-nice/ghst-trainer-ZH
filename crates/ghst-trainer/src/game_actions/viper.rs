@@ -97,7 +97,9 @@ static CONFIG: OnceLock<Config> = OnceLock::new();
 
 pub fn configure(config: Config) {
     super::viper_port::configure(&config);
-    super::more::start_auto_repair(config.auto_repair);
+    // The local patch: Auto repair is gone (it was a second way of making the vehicle invincible,
+    // and under VODKA the three health readings come back empty so it re-repaired every round).
+    // Invincible vehicle does the whole job, a row the player can see and turn off.
     super::more::start_population();
     let _ = CONFIG.set(config);
 }
@@ -183,7 +185,26 @@ const fn with(last: (&'static str, u64)) -> [(&'static str, u64); 5] {
         last,
     ]
 }
-const VEHICLE_GOD: [(&str, u64); 5] = with(("SET_ENTITY_INVINCIBLE", SET_ENTITY_INVINCIBLE));
+/// The two things Invincible vehicle does besides stopping damage (the local patch); the hashes
+/// come from [`N`].
+const SET_VEHICLE_CAN_BE_VISIBLY_DAMAGED: u64 = N::SET_VEHICLE_CAN_BE_VISIBLY_DAMAGED.hash;
+const SET_VEHICLE_TYRES_CAN_BURST: u64 = N::SET_VEHICLE_TYRES_CAN_BURST.hash;
+
+const VEHICLE_GOD: [(&str, u64); 7] = [
+    IN_VEHICLE[0],
+    IN_VEHICLE[1],
+    IN_VEHICLE[2],
+    IN_VEHICLE[3],
+    ("SET_ENTITY_INVINCIBLE", SET_ENTITY_INVINCIBLE),
+    // The local patch: invincibility only stops damage — hit something and the body still dents,
+    // the glass still breaks and the tyres still burst, because visible damage is another switch.
+    // These three together are what "the vehicle doesn't break" means.
+    (
+        "SET_VEHICLE_CAN_BE_VISIBLY_DAMAGED",
+        SET_VEHICLE_CAN_BE_VISIBLY_DAMAGED,
+    ),
+    ("SET_VEHICLE_TYRES_CAN_BURST", SET_VEHICLE_TYRES_CAN_BURST),
+];
 const VEHICLE_POWER: [(&str, u64); 5] =
     with(("MODIFY_VEHICLE_TOP_SPEED", MODIFY_VEHICLE_TOP_SPEED));
 const VEHICLE_ENGINE: [(&str, u64); 6] = [
@@ -573,6 +594,17 @@ impl Game {
                 Feat::VehicleGod => {
                     let veh = self.my_vehicle()?;
                     self.native(SET_ENTITY_INVINCIBLE, &[veh[0], veh[1], u64::from(on)])?;
+                    // The local patch: besides no damage, the body and the tyres are locked too. If
+                    // either native is missing, invincibility still holds — the vehicle would just
+                    // dent and burst tyres again.
+                    let _ = self.native(
+                        SET_VEHICLE_CAN_BE_VISIBLY_DAMAGED,
+                        &[veh[0], veh[1], u64::from(!on)],
+                    );
+                    let _ = self.native(
+                        SET_VEHICLE_TYRES_CAN_BURST,
+                        &[veh[0], veh[1], u64::from(!on)],
+                    );
                     Ok(format!("vehicle invincible {state}"))
                 }
                 Feat::Power => {

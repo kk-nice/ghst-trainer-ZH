@@ -466,6 +466,12 @@ fn run() {
         for input in keys.step(held, now) {
             changed |= app.handle(input);
         }
+        // The local patch: Settings > Language replaces the pages while the menu is open, so the
+        // other language is on screen the moment the row is chosen (the cursor stays put).
+        if crate::i18n::take_relocalize() {
+            app.menu.repage(pages());
+            changed = true;
+        }
         if let Some(input) = keys.release_rb(pad) {
             changed |= app.handle(input);
         }
