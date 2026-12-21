@@ -32,6 +32,10 @@ pub fn busy() -> bool {
     BUSY.load(Ordering::Relaxed) || knobs::ghost_wanted()
 }
 
+/// The local patch: params blocks of vehicles made directly for a spawn (see [`Game::spawn_real`]), released after
+/// [`vp::KEEP_MS`] like the ghost's.
+static SPAWN_BLOCKS: Mutex<Vec<(Box<Params>, Instant)>> = Mutex::new(Vec::new());
+
 fn glog(line: &str) {
     crate::log::line(&format!("ghost: {line}"));
 }
@@ -567,12 +571,55 @@ impl Game {
         }
     }
 
+    /// The local patch: a real vehicle of `key`, made the way the ghost is made (the world's own creator, the model
+    /// asked for and loaded first, in front of the player). For a spawn the title's own function made nothing for.
+    /// It is not in the world yet: [`Self::add_to_world`] once the game attached its physics.
+    ///
+    /// # Safety
+    /// On the title's thread, from the deferred call; the model asked for and loaded.
+    pub(super) unsafe fn spawn_real(
+        &self,
+        key: u64,
+        ped: usize,
+        me: [f32; 3],
+    ) -> Result<usize, String> {
+        let (id, kind) = self.lookup_model(key)?;
+        if kind != archetype::TYPE_VEHICLE {
+            return Err("that model is not a vehicle".into());
+        }
+        if !self.model_id_loaded(id)? {
+            return Err("the model is not in memory".into());
+        }
+        // SAFETY: forwarded.
+        let (at, heading) = unsafe { self.ghost_place(key, ped, me) }?;
+        let mut blocks = SPAWN_BLOCKS.lock().unwrap_or_else(|e| e.into_inner());
+        // SAFETY: forwarded; the model is loaded (checked above).
+        unsafe { self.create_vehicle(id, at, heading, &mut blocks) }
+    }
+
+    /// Releases the params blocks of directly made spawns kept [`vp::KEEP_MS`].
+    ///
+    /// # Safety
+    /// On the title's thread, from the deferred call.
+    pub(super) unsafe fn release_spawn_blocks(&self) {
+        let keep = Duration::from_millis(vp::KEEP_MS);
+        let mut blocks = SPAWN_BLOCKS.lock().unwrap_or_else(|e| e.into_inner());
+        let (done, kept): (Vec<_>, Vec<_>) = blocks
+            .drain(..)
+            .partition(|(_, at)| at.elapsed() >= keep);
+        *blocks = kept;
+        drop(blocks);
+        for (b, _) in done {
+            // SAFETY: forwarded; kept past the world manager's hold.
+            unsafe { self.release_params(b) };
+        }
+    }
+
     /// Releases the params blocks kept [`vp::KEEP_MS`].
     ///
     /// # Safety
     /// On the title's thread, from the deferred call.
-    unsafe fn release_blocks(&self, live: &mut Live) {
-        let keep = Duration::from_millis(vp::KEEP_MS);
+    unsafe fn release_blocks(&self, live: &mut Live) {        let keep = Duration::from_millis(vp::KEEP_MS);
         let (done, kept): (Vec<_>, Vec<_>) = live
             .blocks
             .drain(..)

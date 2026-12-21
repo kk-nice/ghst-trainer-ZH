@@ -31,6 +31,11 @@ static LANDING: Mutex<Option<(Landing, usize)>> = Mutex::new(None);
 /// The handle of the vehicle carried beside the player while a teleport waits, when only its handle found it.
 static LANDING_VEHICLE: Mutex<Option<[u64; 2]>> = Mutex::new(None);
 static WATCH: Mutex<Option<SpawnWatch>> = Mutex::new(None);
+/// The local patch: a vehicle made directly by [`Game::make_directly`] because the title's spawn made nothing,
+/// waiting to join the world.
+static MADE_DIRECTLY: Mutex<Option<usize>> = Mutex::new(None);
+/// The local patch: how many updates after the call the title's spawn is given before the vehicle is made directly.
+const FALLBACK_AFTER: u64 = 60;
 /// Whether either waits: the game's thread then runs our work every update.
 static BUSY: AtomicBool = AtomicBool::new(false);
 
@@ -51,6 +56,10 @@ fn landing_vehicle() -> std::sync::MutexGuard<'static, Option<[u64; 2]>> {
 
 fn watch() -> std::sync::MutexGuard<'static, Option<SpawnWatch>> {
     WATCH.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn made_directly() -> std::sync::MutexGuard<'static, Option<usize>> {
+    MADE_DIRECTLY.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// Whether a spawned vehicle is being waited for (the ghost preview waits too).
@@ -680,8 +689,38 @@ impl Game {
     /// # Safety
     /// On the game's thread, from the deferred call.
     pub(super) unsafe fn keep_spawn(&self, frame: u64) {
+        // SAFETY: forwarded; the params blocks of directly made spawns go past the world manager's hold here.
+        unsafe { self.release_spawn_blocks() };
         let Some(w) = watch().clone() else { return };
         let me = self.ped().and_then(|p| self.position_of(p));
+        // The local patch: the title's spawn sometimes makes nothing at all in VODKA (it says it took the call
+        // and no vehicle joins the pool). Then the vehicle is made directly, the way the ghost is made, and put
+        // into the world here once the game attached its physics, before the usual placing.
+        if let Some(veh) = *made_directly() {
+            let Some(me) = me else { return };
+            // SAFETY: forwarded; `veh` is what the world's creator returned for this spawn.
+            if !unsafe { self.add_to_world(veh) } {
+                if w.expired(frame) {
+                    log(&format!(
+                        "update {frame}: spawn: the vehicle made directly never joined the world; nothing was put on the ground"
+                    ));
+                    *made_directly() = None;
+                    *watch() = None;
+                    refresh_busy();
+                }
+                return;
+            }
+            *made_directly() = None;
+            log(&format!(
+                "update {frame}: spawn: the vehicle made directly is in the world after {} updates",
+                frame.saturating_sub(w.since)
+            ));
+            *watch() = None;
+            refresh_busy();
+            // SAFETY: forwarded; `veh` is live in the pool now.
+            unsafe { self.place_picked(&w, veh, me, frame) };
+            return;
+        }
         let picked = match (self.vehicles_of(w.key), me) {
             (Ok(seen), Some(me)) => w.pick(&seen, me).map(|v| (v, me)),
             (Err(why), _) => {
@@ -702,11 +741,64 @@ impl Game {
                 ));
                 *watch() = None;
                 refresh_busy();
+            } else if frame.saturating_sub(w.since) >= FALLBACK_AFTER {
+                // SAFETY: forwarded; on the game's thread.
+                unsafe { self.make_directly(&w, frame) };
             }
             return;
         };
         *watch() = None;
         refresh_busy();
+        // SAFETY: forwarded; `veh` is a live vehicle the pool holds this update.
+        unsafe { self.place_picked(&w, veh, me, frame) };
+    }
+
+    /// The local patch: the title's spawn made nothing, so the vehicle is made directly (the ghost's way, with the
+    /// model already in memory) and [`Self::keep_spawn`] puts it into the world from the next update on.
+    ///
+    /// # Safety
+    /// On the game's thread, from the deferred call.
+    unsafe fn make_directly(&self, w: &SpawnWatch, frame: u64) {
+        let waited = frame.saturating_sub(w.since);
+        let me = self.ped().and_then(|p| self.position_of(p));
+        let (Some(ped), Some(me)) = (self.ped(), me) else {
+            log(&format!(
+                "update {frame}: spawn: the title's spawn made nothing in {waited} updates and you could not be read; nothing was made"
+            ));
+            *watch() = None;
+            refresh_busy();
+            return;
+        };
+        // SAFETY: forwarded.
+        match unsafe { self.spawn_real(w.key, ped, me) } {
+            Ok(veh) => {
+                log(&format!(
+                    "update {frame}: spawn: {:#018x}: the title's spawn made nothing in {waited} updates, so it is made directly (the ghost's way) and put into the world from here",
+                    w.key
+                ));
+                *made_directly() = Some(veh);
+                *watch() = Some(SpawnWatch {
+                    key: w.key,
+                    before: Vec::new(),
+                    since: frame,
+                    water: w.water,
+                });
+            }
+            Err(why) => {
+                log(&format!(
+                    "update {frame}: spawn: the title's spawn made nothing in {waited} updates, and making the vehicle directly failed: {why}"
+                ));
+                *watch() = None;
+                refresh_busy();
+            }
+        }
+    }
+
+    /// A spawned vehicle found: never swept as traffic, on the water or on its wheels.
+    ///
+    /// # Safety
+    /// On the game's thread, from the deferred call; `veh` live in the pool, `w` its watch.
+    unsafe fn place_picked(&self, w: &SpawnWatch, veh: usize, me: [f32; 3], frame: u64) {
         // v0.5.6: a vehicle GHST spawned is never swept as traffic.
         if let Some(id) = read_u32(veh + eng::ENTITY_ID) {
             super::population::mark_ours(veh, id);
@@ -719,7 +811,7 @@ impl Game {
             log(&format!(
                 "update {frame}: spawn: boat {:#018x} found after {} updates at {:?}; {}",
                 w.key,
-                frame - w.since,
+                frame.saturating_sub(w.since),
                 first,
                 match set {
                     Ok(()) => format!("set on the water at ({x:.1}, {y:.1}, {:.1})", on[2]),
@@ -744,7 +836,7 @@ impl Game {
             let mut line = format!(
                 "update {frame}: spawn: vehicle {:#018x} put on its wheels after {} updates, at height {:.1} (was {:.1}); ground {ground:.1} from {from}",
                 w.key,
-                frame - w.since,
+                frame.saturating_sub(w.since),
                 at[2],
                 first.map_or(f32::NAN, |p| p[2])
             );
